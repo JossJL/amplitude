@@ -32,7 +32,7 @@ os.makedirs(logging_directory,exist_ok=True)
 ## You can use the logger to print messages! To do this you configure its handlers. Thanks Gemini!
 
 handlers=[
-    logging.FileHandler(f"amplitude_pipeline_{timestamp}.log"),  # Saves to file
+    logging.FileHandler(f"logs/amplitude_pipeline_{timestamp}.log"),  # Saves to file
     logging.StreamHandler()                        # Prints to terminal
 ]
 logging.basicConfig(
@@ -50,13 +50,14 @@ if not AMP_API_KEY or not AMP_SECRET_KEY:
 # Due to 2 hour delay in data upload, we can work backwards and and take data from the previous day
 
 yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+## This logic sets "yesterday" to 
 
 # Start logging
 
 logger=logging.getLogger()
 logger.info(f"Starting extraction of previous 3 days of data from {yesterday.strftime('%Y-%m-%d')} backwards.")
 logger.info(f"Target directory: {os.path.abspath(data_directory)}")
-print("Script run: accessing data")
+#print("Script run: accessing data")
 
 # Start loop that gets data in day-sized chunks
 
@@ -79,12 +80,31 @@ for i in range(days_to_pull):
         )
         if response.status_code == 200:
             # create a path for each day
-            path = os.path.join(data_directory, date_str)
+            path = data_directory
+            #os.path.join(data_directory, date_str)
             with zipfile.ZipFile(io.BytesIO(response.content)) as zipped:
                 zipped.extractall(path=path)
                 logger.info(f"Data Successfully Extracted!! File = {path}")
         else:
-            logger.error(f"Failed to fetch data for {date_str}. Status code: {response.status_code}")
-            print("You moron.")
+            api_message = response.text.strip()
+            
+            # Create a more descriptive log entry based on the specific code
+            if response.status_code == 400:
+                logger.error(f"HTTP 400 (Bad Request) for {date_str}. Message: {api_message}")
+                logger.warning("Tip: This usually means your daily data chunk is greater than 4GB. You may need to split this specific day into smaller hourly requests.")
+            
+            elif response.status_code == 404:
+                logger.warning(f"HTTP 404 (Not Found) for {date_str}. Message: {api_message}")
+                logger.warning("Tip: There is either no event data tracked for this day, or you requested a day that hasn't finished processing yet due to the 2-hour delay.")
+            
+            elif response.status_code == 504:
+                logger.error(f"HTTP 504 (Gateway Timeout) for {date_str}. Message: {api_message}")
+                logger.warning("Tip: Amplitude's servers timed out trying to bundle your data. Try requesting a single hour instead of a whole day.")
+            
+            else:
+                logger.error(f"Failed to fetch data for {date_str}. Status code: {response.status_code} - Message: {api_message}")
+            
+            print(f"API response failed with status {response.status_code}. Check logs for details.")
+
     except Exception as e:
         logger.exception(f"Unexpected error processing data for {date_str}: {e}")
