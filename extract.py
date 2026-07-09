@@ -1,0 +1,90 @@
+# Libraries
+
+import os
+import logging
+from datetime import datetime, timedelta, timezone
+from dotenv import load_dotenv
+import zipfile
+import io
+import requests
+
+# variables
+
+data_directory = 'data'
+logging_directory = 'logs'
+timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
+logging_filename = f'{logging_directory}/{timestamp}.log'
+days_to_pull = 3
+
+# Amplitude url for EU-based servers
+base_url = "https://analytics.eu.amplitude.com/api/2/export"
+
+# get .env variables
+load_dotenv()
+AMP_API_KEY = os.getenv("AMP_API_KEY")
+AMP_SECRET_KEY = os.getenv("AMP_SECRET_KEY")
+
+# Create directories for data & logging
+os.makedirs(data_directory,exist_ok=True)
+os.makedirs(logging_directory,exist_ok=True)
+
+# Configure the logger
+## You can use the logger to print messages! To do this you configure its handlers. Thanks Gemini!
+
+handlers=[
+    logging.FileHandler(f"amplitude_pipeline_{timestamp}.log"),  # Saves to file
+    logging.StreamHandler()                        # Prints to terminal
+]
+logging.basicConfig(
+    format = '%(asctime)s - %(levelname)s - %(message)s',
+    level=logging.INFO,
+    handlers=handlers
+)
+
+# Check that environment variables configured
+
+if not AMP_API_KEY or not AMP_SECRET_KEY:
+    logging.error("Missing API Key or Secret from .env - please configure before proceeding")
+    raise ValueError("Missing API Key/Secret, Script will Abort")
+
+# Due to 2 hour delay in data upload, we can work backwards and and take data from the previous day
+
+yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+
+# Start logging
+
+logger=logging.getLogger()
+logger.info(f"Starting extraction of previous 3 days of data from {yesterday.strftime('%Y-%m-%d')} backwards.")
+logger.info(f"Target directory: {os.path.abspath(data_directory)}")
+print("Script run: accessing data")
+
+# Start loop that gets data in day-sized chunks
+
+for i in range(days_to_pull):
+    target_date = yesterday - timedelta(days = i)
+    date_str = target_date.strftime("%Y%m%d")
+
+    # Format time to fit amplitude requirements
+    start_period = f"{date_str}T00"
+    end_period = f"{date_str}T23"
+
+    logger.info(f"Day {i+1}/{days_to_pull}: Fetching {date_str} ({start_period} -> {end_period})")
+
+    try:
+        response = requests.get(
+            base_url,
+            params={"start": start_period, "end": end_period},
+            auth=(AMP_API_KEY,AMP_SECRET_KEY),
+            stream=True
+        )
+        if response.status_code == 200:
+            # create a path for each day
+            path = os.path.join(data_directory, date_str)
+            with zipfile.ZipFile(io.BytesIO(response.content)) as zipped:
+                zipped.extractall(path=path)
+                logger.info(f"Data Successfully Extracted!! File = {path}")
+        else:
+            logger.error(f"Failed to fetch data for {date_str}. Status code: {response.status_code}")
+            print("You moron.")
+    except Exception as e:
+        logger.exception(f"Unexpected error processing data for {date_str}: {e}")
