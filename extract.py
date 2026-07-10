@@ -16,7 +16,7 @@ data_directory = 'data'
 logging_directory = 'logs'
 timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
 logging_filename = f'{logging_directory}/{timestamp}.log'
-days_to_pull = 1
+days_to_pull = 3
 # Switch to zip/unzip the gzipped hourly files
 unzip = True
 
@@ -46,7 +46,7 @@ logging.basicConfig(
 )
 
 # Check that environment variables configured
-
+# ValueError() will throw an error and abor the script when the if state is True
 if not AMP_API_KEY or not AMP_SECRET_KEY:
     logging.error("Missing API Key or Secret from .env - please configure before proceeding")
     raise ValueError("Missing API Key/Secret, Script will Abort")
@@ -54,14 +54,14 @@ if not AMP_API_KEY or not AMP_SECRET_KEY:
 # Due to 2 hour delay in data upload, we can work backwards and and take data from the previous day
 
 yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
-## This logic sets "yesterday" to 
+## This logic sets "yesterday" in utc time, which we will use as the end date parameter for the API call
 
 # Start logging
 
 logger=logging.getLogger()
 logger.info(f"Starting extraction of previous 3 days of data from {yesterday.strftime('%Y-%m-%d')} backwards.")
 logger.info(f"Target directory: {os.path.abspath(data_directory)}")
-#print("Script run: accessing data")
+####print("Script run: accessing data")
 
 # Start loop that gets data in day-sized chunks
 
@@ -80,21 +80,25 @@ for i in range(days_to_pull):
             base_url,
             params={"start": start_period, "end": end_period},
             auth=(AMP_API_KEY,AMP_SECRET_KEY),
-            stream=True
+            # stream = True means that only the HTTP headers are downloaded until a response code 200 is confirmed
+            stream=True,
         )
+
         if response.status_code == 200:
             # create a path for each day
             path = os.path.join(data_directory, date_str)
             with zipfile.ZipFile(io.BytesIO(response.content)) as zipped:
                 # Loop through every item inside the downloaded zip file
                 for member in zipped.infolist():
-                    # Skip folder blocks, we only care about actual files
+                    
+                    # Look only for files - by excluding folders we can flatten the data directory
                     if not member.is_dir():
                         # os.path.basename strips out amplitude project name and extracts just the filename
                         filename = os.path.basename(member.filename)
                         target_file_path = os.path.join(path, filename)
                         
                         # Extract the file data directly into data/YYYYMMDD/filename
+                        # open(FILE, 'wb') - this means "write binary" this is required for zipped files as otherwise it read the file as text, corrupting the file
                         with zipped.open(member) as source, open(target_file_path, 'wb') as target:
                             shutil.copyfileobj(source, target)
                             
@@ -112,11 +116,11 @@ for i in range(days_to_pull):
                         with gzip.open(gz_file_path, 'rb') as f_in:
                             with open(json_file_path, 'wb') as f_out:
                                 shutil.copyfileobj(f_in, f_out)
-                                logger.info("Files copied")
+                                logger.debug(f"Files copied")
                         
                         # Delete the original .json.gz file to save space
                         os.remove(gz_file_path)
-                        logger.info("zipped files deleted")
+                        logger.debug(f"zipped files deleted")
                         
                 logger.info(f"Successfully decompressed all files in {path} to raw .json")
             else:
@@ -127,15 +131,14 @@ for i in range(days_to_pull):
             # Create a more descriptive log entry based on the specific code
             if response.status_code == 400:
                 logger.error(f"HTTP 400 (Bad Request) for {date_str}. Message: {api_message}")
-                logger.warning("Tip: This usually means your daily data chunk is greater than 4GB. You may need to split this specific day into smaller hourly requests.")
+        
             
             elif response.status_code == 404:
                 logger.warning(f"HTTP 404 (Not Found) for {date_str}. Message: {api_message}")
-                logger.warning("Tip: There is either no event data tracked for this day, or you requested a day that hasn't finished processing yet due to the 2-hour delay.")
+
             
             elif response.status_code == 504:
                 logger.error(f"HTTP 504 (Gateway Timeout) for {date_str}. Message: {api_message}")
-                logger.warning("Tip: Amplitude's servers timed out trying to bundle your data. Try requesting a single hour instead of a whole day.")
             
             else:
                 logger.error(f"Failed to fetch data for {date_str}. Status code: {response.status_code} - Message: {api_message}")
