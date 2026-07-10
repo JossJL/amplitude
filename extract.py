@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 import zipfile
 import io
 import requests
+import gzip
+import shutil
 
 # variables
 
@@ -14,7 +16,9 @@ data_directory = 'data'
 logging_directory = 'logs'
 timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
 logging_filename = f'{logging_directory}/{timestamp}.log'
-days_to_pull = 3
+days_to_pull = 1
+# Switch to zip/unzip the gzipped hourly files
+unzip = True
 
 # Amplitude url for EU-based servers
 base_url = "https://analytics.eu.amplitude.com/api/2/export"
@@ -80,11 +84,43 @@ for i in range(days_to_pull):
         )
         if response.status_code == 200:
             # create a path for each day
-            path = data_directory
-            #os.path.join(data_directory, date_str)
+            path = os.path.join(data_directory, date_str)
             with zipfile.ZipFile(io.BytesIO(response.content)) as zipped:
-                zipped.extractall(path=path)
-                logger.info(f"Data Successfully Extracted!! File = {path}")
+                # Loop through every item inside the downloaded zip file
+                for member in zipped.infolist():
+                    # Skip folder blocks, we only care about actual files
+                    if not member.is_dir():
+                        # os.path.basename strips out amplitude project name and extracts just the filename
+                        filename = os.path.basename(member.filename)
+                        target_file_path = os.path.join(path, filename)
+                        
+                        # Extract the file data directly into data/YYYYMMDD/filename
+                        with zipped.open(member) as source, open(target_file_path, 'wb') as target:
+                            shutil.copyfileobj(source, target)
+                            
+                logger.info(f"Data Successfully Extracted and Flattened!! Folder = {path}")
+            # if we want to unzip from .gz
+            if unzip:
+                logger.info(f"Unzip option is ON. Decompressing files in {path}...")
+                
+                for file in os.listdir(path):
+                    if file.endswith('.json.gz'):
+                        gz_file_path = os.path.join(path, file)
+                        json_file_path = os.path.join(path, file[:-3])
+                        
+                        # Open the .gz file and stream its uncompressed data to a new .json file
+                        with gzip.open(gz_file_path, 'rb') as f_in:
+                            with open(json_file_path, 'wb') as f_out:
+                                shutil.copyfileobj(f_in, f_out)
+                                logger.info("Files copied")
+                        
+                        # Delete the original .json.gz file to save space
+                        os.remove(gz_file_path)
+                        logger.info("zipped files deleted")
+                        
+                logger.info(f"Successfully decompressed all files in {path} to raw .json")
+            else:
+                logger.info(f"Unzip option is OFF. Keeping files as .json.gz")
         else:
             api_message = response.text.strip()
             
