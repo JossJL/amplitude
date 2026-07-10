@@ -87,6 +87,8 @@ for i in range(days_to_pull):
         if response.status_code == 200:
             # create a path for each day
             path = os.path.join(data_directory, date_str)
+            # create parent directories as open(path, 'wb') can't create the directories
+            os.makedirs(path, exist_ok=True)
             with zipfile.ZipFile(io.BytesIO(response.content)) as zipped:
                 # Loop through every item inside the downloaded zip file
                 for member in zipped.infolist():
