@@ -62,9 +62,8 @@ for folder in data_path.iterdir():
 
                 if delete_data:
                     try:
-                        # os.rmdir only deletes EMPTY folders. 
-                        # If a file failed to upload and wasn't deleted, this safely fails 
-                        # and leaves the folder intact!
+                        # os.rmdir only deletes empty folders. 
+                        # If a file failed to upload and wasn't deleted, this safely fails
                         os.rmdir(folder)
                         logging.info(f'Empty folder {folder.name} deleted')
                     except OSError as e:
