@@ -10,7 +10,6 @@ A Python script designed to systematically extract historical event data from th
 - [Environment Configuration](#environment-configuration)
 - [Running the script](#running-the-script-and-configuration)
 - [Output Structure](#output-structure)
-- [Error Handling & Resilience](#error-handling--resilience)
 
 ---
 
@@ -20,8 +19,9 @@ When extracting data from Amplitude at scale, several platform limitations must 
 
 1. **EU Data Residency:** The project uses the dedicated European endpoint (`https://analytics.eu.amplitude.com`) instead of the standard US base URL.
 2. **4GB Volume Limit (HTTP 400):** Amplitude enforces a strict 4GB limit per API request. To mitigate this without risking job failure, this pipeline automatically chunks requests into **24-hour intervals** (`T00` to `T23`).
-3. **2-Hour Ingestion Delay Buffer:** Event data takes up to 2 hours to become fully extractable via the Export API after ingestion. To prevent missing data points or partial data sets, the pipeline executes backwards starting from **yesterday** (`today - 1 day`), ensuring clean, complete data captures.
-4. **Compressed Payload Resolution:** The API returns a binary zipped archive (`.zip`) containing compressed daily/hourly non-blocking JSON Lines (NDJSON). This script handles decompression entirely in-memory (`io.BytesIO`) to optimize processing time and eliminate redundant disk write/read cycles.
+3. **Target-Side Existence Check (Idempotency):** The script checks AWS S3 for existing files before uploading. If a file is already present (a "delta check"), it skips the upload. This allows the pipeline to be safely re-run without duplicating data.
+4. **Precision Date Windowing:** Instead of a simple "days to pull" loop, the pipeline uses explicit `start_date` and `end_date` parameters, ensuring surgical precision for historical backfills or specific time-window retries.
+5. **Compressed Payload Resolution:** The API returns a binary zipped archive (`.zip`) containing compressed daily/hourly non-blocking JSON Lines (NDJSON). This script handles decompression entirely in-memory (`io.BytesIO`) to optimize processing time and eliminate redundant disk write/read cycles.
 
 ---
 
@@ -29,6 +29,7 @@ When extracting data from Amplitude at scale, several platform limitations must 
 
 - **Python 3.8+** installed.
 - **Amplitude Project Credentials:** You must possess both an **API Key** and a **Secret Key** for your specific Amplitude project (found under _Settings > Projects > [Project Name]_).
+- **AWS Credentials:** An IAM User with **Programmatic Access** and permissions to use `s3:PutObject` and `s3:ListBucket` (or `s3:HeadObject`) on your target bucket.
 
 ---
 
@@ -42,25 +43,39 @@ python3 -m venv venv
    source venv/bin/activate  # On Windows use: venv\Scripts\activate
 ```
 
-3. **Install required external packages**
+3. **Install required external packages from requirements.txt**
 
 ```bash
-pip install requests python-dotenv
+pip install -r requirements.txt
 ```
 
 ## Environment Configuration
 
-Securely store your Amplitude credentials inside an environment configuration file. Create a file named .env in the root directory of your project:
+Securely store your Amplitude and AWS credentials inside an environment configuration file. Create a file named .env in the root directory of your project:
 
 ```bash
-#Amplitude API Credentials (Keep secret, do not commit to Git)
+# Amplitude API Credentials (Keep secret, do not commit to Git)
 AMP_API_KEY=your_alphanumeric_api_key_here
 AMP_SECRET_KEY=your_alphanumeric_secret_key_here
+
+# AWS Credentials
+AWS_ACCESS_KEY=your_aws_access_key
+AWS_SECRET_KEY=your_aws_secret_key
+AWS_BUCKET_NAME=your_target_s3_bucket_name
 ```
 
 ## Running the script and configuration
 
-By default, the script pulls the last 3 days of data (starting from yesterday). To change this, you can alter the days_to_pull variable to reflect the days of data you wish to extract.
+The pipeline is split into a modular architecture: etl_functions.py handles the heavy lifting, while main.py acts as the orchestrator.
+
+To run the pipeline, execute the orchestrator from your terminal:
+
+```bash
+python amplitude_extract_load.py
+```
+
+**Configuration**
+To change the target dates or pipeline behavior (like keeping files zipped or deleting local files post-upload), open amplitude_extract_load.py and modify the arguments passed to the functions in the execution block at the bottom of the script:
 
 ## Output Structure
 
@@ -75,62 +90,75 @@ your_project_folder/
 │   └── YYYYMMDD/               # Prior Historical Target Day
 │
 ├── logs/
-│   └── YYYY-MM-DD_HHMMSS.log   # Timestamped run logs
+│   └── amplitude_pipeline_YYYY-MM-DD_HHMMSS.log   # Timestamped run logs
 │
-└── extract_amplitude.py
+├── etl_functions.py            # Core extraction and load logic
+├── main.py                     # Orchestrator script to trigger the pipeline
+└── .env                        # Hidden credentials file
 ```
 
 ## Diagram
 
-AMPLITUDE DATA EXTRACTION & S3 PIPELINE
 
+```
     [ PHASE 1: SYSTEM INITIATION ]
-    +---------------------------------------------------------------+
-    |                       EXECUTION TRIGGER                       |
-    |  • Starts script run. Automatically targets Yesterday (UTC)   |
-    |  • Loops dynamically through execution window (e.g., 3 Days)  |
-    +-------------------------------|-------------------------------+
-                                    |
-                                    v
-    [ PHASE 2: INGESTION HANDSHAKE ]
-    +---------------------------------------------------------------+
-    |                  AMPLITUDE API REQUEST (EU)                   |
-    |  • Destination: https://analytics.eu.amplitude.com            |
-    |  • Auth: HTTP Basic Auth using .env variables                 |
-    |  • Query Windows: Chunked explicitly into day payloads        |
-    |    (start_period = YYYYMMDDT00  -->  end_period = YYYYMMDDT23)|
-    +-------------------------------|-------------------------------+
-                                    |
-                                    v
-    [ PHASE 3: VOLATILE STORAGE HANDLING ]
-    +---------------------------------------------------------------+
-    |                   IN-MEMORY BINARY STREAM                     |
-    |  • Downloads binary .zip file directly into RAM (stream=True) |
-    |  • Wrapped in io.BytesIO() to mimic a disk file in memory     |
-    |  • Eliminates slow and cluttered local temporary zip writes   |
-    +-------------------------------|-------------------------------+
-                                    |
-                                    v
-    [ PHASE 4: PATH EXTRACTION & FLATTENING ]
-    +---------------------------------------------------------------+
-    |                 ZIPFILE MEMBER INTERCEPTION                   |
-    |  • Iterates through zip members one-by-one                    |
-    |  • Applies os.path.basename() to intercept inner paths        |
-    |  • REMOVES the nested random Project ID Folder Step!          |
-    |  • Unpacks target hourly files directly into root location:   |
-    |    └─ data/YYYYMMDD/[hourly_blocks].json.gz                   |
-    +-------------------------------|-------------------------------+
-                                    |
-                                    v
-                      [ PROCESSING TOGGLE WINDOW ]
-                                    |
-                  +-----------------+-----------------+
-                  | (unzip = False)                   | (unzip = True)
-                  v                                   v
-    +-----------------------------+     +-----------------------------+
-    |   GOLD STANDARD COMPRESSED  |     |   LOCAL RAW TEXT CONVERSION |
-    |  • Keeps files as .json.gz  |     |  • Loops through file list  |
-    |  • Low bandwidth overhead   |     |  • Decompresses via gzip    |
-    |  • Ready for cloud scale    |     |  • Generates raw text .json |
-    |                             |     |  • Purges .json.gz variants |
-    +-----------------------------+     +-----------------------------+
++---------------------------------------------------------------+
+|                       EXECUTION TRIGGER                       |
+|  • Starts script run via main.py                              |
+|  • Loops dynamically through start_date and end_date          |
++-------------------------------|-------------------------------+
+                                |
+                                v
+[ PHASE 2: INGESTION HANDSHAKE ]
++---------------------------------------------------------------+
+|                  AMPLITUDE API REQUEST (EU)                   |
+|  • Destination: https://analytics.eu.amplitude.com            |
+|  • Auth: HTTP Basic Auth using .env variables                 |
+|  • Query Windows: Chunked explicitly into day payloads        |
+|    (start_period = YYYYMMDDT00  -->  end_period = YYYYMMDDT23)|
++-------------------------------|-------------------------------+
+                                |
+                                v
+[ PHASE 3: VOLATILE STORAGE HANDLING ]
++---------------------------------------------------------------+
+|                   IN-MEMORY BINARY STREAM                     |
+|  • Downloads binary .zip file directly into RAM (stream=True) |
+|  • Wrapped in io.BytesIO() to mimic a disk file in memory     |
+|  • Eliminates slow and cluttered local temporary zip writes   |
++-------------------------------|-------------------------------+
+                                |
+                                v
+[ PHASE 4: PATH EXTRACTION & FLATTENING ]
++---------------------------------------------------------------+
+|                 ZIPFILE MEMBER INTERCEPTION                   |
+|  • Iterates through zip members one-by-one                    |
+|  • Applies os.path.basename() to intercept inner paths        |
+|  • REMOVES the nested random Project ID Folder Step!          |
+|  • Unpacks target hourly files directly into root location:   |
+|    └─ data/YYYYMMDD/[hourly_blocks].json.gz                   |
++-------------------------------|-------------------------------+
+                                |
+                                v
+                  [ PROCESSING TOGGLE WINDOW ]
+                                |
+              +-----------------+-----------------+
+              | (unzip = False)                   | (unzip = True)
+              v                                   v
++-----------------------------+     +-----------------------------+
+|  GOLD STANDARD COMPRESSED   |     |   LOCAL RAW TEXT CONVERSION |
+|  • Keeps files as .json.gz  |     |  • Loops through file list  |
+|  • Low bandwidth overhead   |     |  • Decompresses via gzip    |
+|  • Ready for cloud scale    |     |  • Generates raw text .json |
+|                             |     |  • Purges .json.gz variants |
++-----------------------------+     +-----------------------------+
+                                |
+                                v
+[ PHASE 5: IDEMPOTENT AWS S3 UPLOAD ]
++---------------------------------------------------------------+
+|                    TARGET-SIDE DELTA CHECK                    |
+|  • Connects to AWS via boto3                                  |
+|  • Checks head_object for existing files (HTTP 404 handler)   |
+|  • SKIPS upload if file is already present in S3 bucket       |
+|  • UPLOADS missing files and optionally cleans local storage  |
++---------------------------------------------------------------+
+```
