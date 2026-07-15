@@ -3,6 +3,7 @@ secret.txt
 data/
 logs/
 .env_encoded
+.env2
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
