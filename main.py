@@ -29,7 +29,7 @@ if __name__ == "__main__":
     amplitude_api_extract(
         api_key = AMP_API_KEY,
         secret_key = AMP_SECRET_KEY,
-        start_date = '2026-07-07',
+        start_date = '2026-07-04',
         end_date = '2026-07-14',
         unzip = True,
         data_directory = data_directory
