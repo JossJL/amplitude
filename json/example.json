@@ -1,0 +1,70 @@
+{
+  "$insert_id": "ce3b85b0-24a5-42ad-933e-07827f7f7f9e", ~ unique id?
+  "$insert_key": null, ~ always empty so far
+  "$schema": null, ~ always empty so far
+  "adid": null, ~ advertising id 
+  "amplitude_attribution_ids": null, ~ always empty so far
+  "amplitude_event_type": null,
+  "amplitude_id": 120148051198, ~ amps user id
+  "app": 100011471,
+  "city": "London",
+  "client_event_time": "2026-07-07 00:59:24.969000",
+  "client_upload_time": "2026-07-07 00:59:27.298000",
+  "country": "London",
+  "data": {
+    "group_first_event": {},
+    "group_ids": {},
+    "path": "/2/httpapi"
+  },
+  "data_type": "event",
+  "device_brand": null, ~ always empty
+  "device_carrier": null, ~ always empty
+  "device_family": "Other",
+  "device_id": "5524c5eb-fcd6-46d4-860b-b7506605b24c",
+  "device_manufacturer": null, ~ always empty
+  "device_model": null, ~ always empty
+  "device_type": null, ~ always empty
+  "dma": null, ~ designated market area
+  "event_id": 1,
+  "event_properties": {
+    "[Amplitude] Page Counter": 1,
+    "[Amplitude] Page Domain": "www.theinformationlab.co.uk",
+    "[Amplitude] Page Location": "https://www.theinformationlab.co.uk/community/blog/tableaumapping-bi-the-story-so-far/",
+    "[Amplitude] Page Path": "/community/blog/tableaumapping-bi-the-story-so-far/",
+    "[Amplitude] Page Title": "TableauMapping.bi The Story So Far - The Information Lab",
+    "[Amplitude] Page URL": "https://www.theinformationlab.co.uk/community/blog/tableaumapping-bi-the-story-so-far/",
+    "referrer": "https://www.theinformationlab.co.uk/2013/08/19/tableaumapping-bi-the-story-so-far/",
+    "referring_domain": "www.theinformationlab.co.uk"
+  },
+  "event_time": "2026-07-07 00:59:24.969000",
+  "event_type": "[Amplitude] Page Viewed",
+  "global_user_properties": null,
+  "group_properties": {},
+  "groups": {},
+  "idfa": null,
+  "ip_address": "192.168.1.1", 
+  "is_attribution_event": null,
+  "language": "English",
+  "library": "amplitude-ts/2.16.1", - likely not needed and will exclude, revisit if time
+  "location_lat": null, ~ always empty
+  "location_lng": null, ~ always empty
+  "os_name": "Bytespider",
+  "os_version": null,
+  "partner_id": null, ~ always empty
+  "paying": null, ~ always empty
+  "plan": {}, ~ always empty
+  "platform": "Web",
+  "processed_time": "2026-07-07 00:59:27.816000",
+  "region": null,
+  "sample_rate": null, ~ always empty
+  "server_received_time": "2026-07-07 00:59:27.298000",
+  "server_upload_time": "2026-07-07 00:59:27.305000",
+  "session_id": 1783385964962,
+  "source_id": null,
+  "start_version": null, ~ always empty
+  "user_creation_time": null,
+  "user_id": null,
+  "user_properties": {},
+  "uuid": "4a2fe4ce-b312-43a7-aad8-fc5e18269dc2",
+  "version_name": null ~ always empty
+}
