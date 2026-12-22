@@ -3,7 +3,7 @@
 --- start with a base table, make it a dynamic table that will refresh when a downstream (leaf node?) calls for a refresh
 create or replace dynamic table amplitude_base_dt
     target_lag = downstream
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
 as
 with unnest_amp_lvl1 as(
 select
@@ -15,7 +15,7 @@ select
     --json:"$insert_key"::STRING AS insert_key, --all rows empty
     --json:uuid::STRING AS uuid, -- is present, but lets create our own instead
     --json:amplitude_id::BIGINT AS amplitude_id, --all rows empty
-    --json:app::BIGINT AS app_id, -- always 1000114741, our amplitude project
+    --json:app::BIGINT AS app_id, -- constant Amplitude project ID (<AMPLITUDE_PROJECT_ID>)
 
     json:session_id::BIGINT AS session_id,
     json:event_id::BIGINT AS event_id,
@@ -141,7 +141,7 @@ drop table session; -- we dropped tables as you can't create a dynamic table if 
 -- this table contains session information
 create or replace dynamic table session 
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     select
@@ -167,7 +167,7 @@ drop table users;
 -- this table contains email and a join key
 create or replace dynamic table users 
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     select distinct
@@ -180,7 +180,7 @@ drop table geography;
 -- this table contains geographical information
 create or replace dynamic table geography 
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     select distinct
@@ -196,7 +196,7 @@ drop table devices;
 -- this table contains a list of all individual devices and a foreign key to the device lookup table
 create or replace dynamic table devices 
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     select distinct
@@ -207,7 +207,7 @@ as
 
 create or replace dynamic table device_lookup
     target_lag = "1 day" 
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental 
 as
     select distinct
@@ -242,7 +242,7 @@ drop table pages;
 
 create or replace dynamic table pages
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     select
@@ -262,7 +262,7 @@ drop table user_properties;
 
 create or replace dynamic table user_properties
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     with user_properties_unnested as (
@@ -297,7 +297,7 @@ drop table events;
 
 create or replace dynamic table events
     target_lag = "1 day"
-    warehouse = DATASCHOOL_WH
+    warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
     refresh_mode = incremental
 as
     select
@@ -452,7 +452,7 @@ $$
 ;
 
 create or replace task schedule_daily_dt_refresh
-  warehouse = DATASCHOOL_WH
+  warehouse = ANALYTICS_WH -- Replace with your Snowflake warehouse
   schedule = 'USING CRON 30 9 * * * Europe/London' -- Check this is a valid timezone!
 as
   call refresh_daily_dynamic_tables();

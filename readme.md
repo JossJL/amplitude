@@ -1,164 +1,193 @@
-# Amplitude Data Extraction Pipeline (EU Residency)
+# Amplitude Data Extraction & Medallion Pipeline (EU Residency)
 
-A Python script designed to systematically extract historical event data from the Amplitude Export API. This pipeline is tailored specifically for the Amplitude EU Data Center, utilizing day-by-day chunking to avoid payload size constraints.
+A containerised Python ETL pipeline that extracts historical event data from the **Amplitude Export API (EU Data Center)**, uploads compressed hourly partitions idempotently to **AWS S3**, and models the raw JSON payloads into a **Snowflake Dynamic Tables** star schema (Bronze → Silver).
 
 ## Table of Contents
 
 - [Design Considerations & Constraints](#design-considerations--constraints)
+- [Project Structure](#project-structure)
 - [Prerequisites](#prerequisites)
-- [Setup](#setup)
-- [Environment Configuration](#environment-configuration)
-- [Running the script](#running-the-script-and-configuration)
-- [Output Structure](#output-structure)
+- [Setup & Environment Configuration](#setup--environment-configuration)
+- [Running Locally](#running-locally)
+- [Docker & Kestra Orchestration](#docker--kestra-orchestration)
+- [Snowflake Bronze → Silver Modeling](#snowflake-bronze--silver-modeling)
+- [Architecture Diagram](#architecture-diagram)
 
 ---
 
 ## Design Considerations & Constraints
 
-When extracting data from Amplitude at scale, several platform limitations must be accounted for natively in the architecture:
+1. **EU Data Residency:** Targets the European Amplitude endpoint (`https://analytics.eu.amplitude.com/api/2/export`) instead of the US base URL.
+2. **4 GB Volume Limit (HTTP 400):** Automatically chunks requests into **24-hour intervals** (`T00` to `T23`) to avoid payload-size failures.
+3. **Target-Side Existence Check (Idempotency):** Before uploading, `utils/s3_check.py` compares local partitions against existing S3 objects so re-runs skip already-loaded files and prevent duplication.
+4. **Precision Date Windowing:** Accepts explicit `start_date` and `end_date` arguments for deterministic backfills and targeted retries.
+5. **In-Memory Archive Handling:** Streams `.zip` payloads into RAM via `io.BytesIO` and flattens nested archive folders directly into date-partitioned output directories (`data/YYYYMMDD/`).
 
-1. **EU Data Residency:** The project uses the dedicated European endpoint (`https://analytics.eu.amplitude.com`) instead of the standard US base URL.
-2. **4GB Volume Limit (HTTP 400):** Amplitude enforces a strict 4GB limit per API request. To mitigate this without risking job failure, this pipeline automatically chunks requests into **24-hour intervals** (`T00` to `T23`).
-3. **Target-Side Existence Check (Idempotency):** The script checks AWS S3 for existing files before uploading. If a file is already present (a "delta check"), it skips the upload. This allows the pipeline to be safely re-run without duplicating data.
-4. **Precision Date Windowing:** Instead of a simple "days to pull" loop, the pipeline uses explicit `start_date` and `end_date` parameters, ensuring surgical precision for historical backfills or specific time-window retries.
-5. **Compressed Payload Resolution:** The API returns a binary zipped archive (`.zip`) containing compressed daily/hourly non-blocking JSON Lines (NDJSON). This script handles decompression entirely in-memory (`io.BytesIO`) to optimize processing time and eliminate redundant disk write/read cycles.
+---
+
+## Project Structure
+
+```text
+amplitude/
+├── main.py                      # Pipeline orchestrator (extract -> S3 delta check -> upload)
+├── utils/
+│   ├── extract.py               # Amplitude EU Export API chunked extraction & unzipping
+│   ├── s3_check.py              # Target-side S3 existence / delta check (idempotency)
+│   ├── load.py                  # Boto3 S3 upload and optional local cleanup
+│   └── helpers.py               # Timestamped file & console logging setup
+├── docker/
+│   ├── dockerfile               # Python 3.12-slim container image for orchestrated runs
+│   ├── builddocker.sh           # Helper script to build the amplitude:1.0 Docker image
+│   └── encode_env.sh            # Base64-encodes .env entries for Kestra SECRET_* variables
+├── snowflake/
+│   └── transform.sql            # Snowflake Dynamic Tables (Silver layer), procedures & task
+├── json/
+│   ├── example.json             # Annotated sample Amplitude event payload schema
+│   └── user_properties.json     # Sample user_properties JSON structure
+├── .env.example                 # Template environment configuration
+├── requirements.txt             # Pinned Python dependencies
+└── readme.md
+```
 
 ---
 
 ## Prerequisites
 
-- **Python 3.8+** installed.
-- **Amplitude Project Credentials:** You must possess both an **API Key** and a **Secret Key** for your specific Amplitude project (found under _Settings > Projects > [Project Name]_).
-- **AWS Credentials:** An IAM User with **Programmatic Access** and permissions to use `s3:PutObject` and `s3:ListBucket` (or `s3:HeadObject`) on your target bucket.
+- **Python 3.12+** (or Docker)
+- **Amplitude Project Credentials:** API Key and Secret Key for your Amplitude project (`Settings > Projects > [Project Name]`).
+- **AWS Credentials:** An IAM user/role with `s3:PutObject`, `s3:ListBucket`, and `s3:HeadObject` permissions on your target S3 bucket.
+- **Snowflake** *(optional)* for executing `snowflake/transform.sql`.
 
 ---
 
-## Setup
+## Setup & Environment Configuration
 
-1. **Create directory using GitHub desktop or in the command line with Git**
-2. **Set up a clean virtual environment (optional but recommended)**
+1. Clone the repository and create a virtual environment:
+
+   ```bash
+   git clone https://github.com/JossJL/amplitude.git
+   cd amplitude
+   python3 -m venv venv
+   source venv/bin/activate  # Windows: venv\Scripts\activate
+   ```
+
+2. Install dependencies:
+
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+3. Copy `.env.example` to `.env` and fill in your credentials (never commit `.env`):
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   ```ini
+   AMP_API_KEY=your_amplitude_api_key
+   AMP_SECRET_KEY=your_amplitude_secret_key
+   AWS_ACCESS_KEY=your_aws_access_key
+   AWS_SECRET_KEY=your_aws_secret_key
+   AWS_BUCKET_NAME=your_target_s3_bucket_name
+   ```
+
+---
+
+## Running Locally
+
+Execute the orchestrator from the repository root:
 
 ```bash
-python3 -m venv venv
-   source venv/bin/activate  # On Windows use: venv\Scripts\activate
+python main.py
 ```
 
-3. **Install required external packages from requirements.txt**
+By default, `main.py`:
+1. Configures timestamped logging under `logs/`.
+2. Calls `amplitude_api_extract()` in `utils/extract.py` for the configured `start_date` and `end_date` window (`unzip=True` to decompress `.json.gz` into raw `.json`, or `False` to keep compressed).
+3. Runs `compare_to_bucket()` in `utils/s3_check.py` to filter out files already present in S3.
+4. Calls `load_to_aws()` in `utils/load.py` to upload pending files and optionally delete local copies (`delete_data=True`).
+
+### Output Layout (runtime, Git-ignored)
+
+```text
+data/
+└── YYYYMMDD/
+    └── <ProjectID>_YYYY-MM-DD_HH#1.json(.gz)
+logs/
+└── amplitude_pipeline_YYYY-MM-DD_HHMMSS.log
+```
+
+---
+
+## Docker & Kestra Orchestration
+
+The `docker/` directory packages the pipeline for scheduled orchestration (such as **Kestra**):
 
 ```bash
-pip install -r requirements.txt
+cd docker
+./builddocker.sh
 ```
 
-## Environment Configuration
+`docker/encode_env.sh` converts a local `.env2` file into Base64-encoded `SECRET_*` entries suitable for Kestra secret configuration (`.env2` and `.env_encoded` are Git-ignored).
 
-Securely store your Amplitude and AWS credentials inside an environment configuration file. Create a file named .env in the root directory of your project:
+---
 
-```bash
-# Amplitude API Credentials (Keep secret, do not commit to Git)
-AMP_API_KEY=your_alphanumeric_api_key_here
-AMP_SECRET_KEY=your_alphanumeric_secret_key_here
+## Snowflake Bronze → Silver Modeling
 
-# AWS Credentials
-AWS_ACCESS_KEY=your_aws_access_key
-AWS_SECRET_KEY=your_aws_secret_key
-AWS_BUCKET_NAME=your_target_s3_bucket_name
-```
+`snowflake/transform.sql` builds a dimensional **Silver layer** on top of a raw `amplitude_bronze` VARIANT table using **Snowflake Dynamic Tables**:
 
-## Running the script and configuration
+- **`amplitude_base_dt`** — Unnests JSON fields, generates collision-resistant MD5 surrogate keys (`record_id`, `unique_session_id`, `location_id`, `device_lookup_id`, `user_id`, `page_id`, `device_key_id`), and deduplicates retries via `QUALIFY ROW_NUMBER()`.
+- **Dimensions:** `session`, `users`, `geography`, `devices`, `device_lookup`, `pages`, `user_properties`.
+- **Fact:** `events` (retaining `event_properties` as a degenerate dimension plus pipeline metadata `extract_date` and `load_time`).
+- **Operations:** Stored procedures to `suspend_dynamic_tables()`, `resume_dynamic_tables()`, and `refresh_dynamic_tables()`, plus a daily CRON task (`schedule_daily_dt_refresh`).
 
-The pipeline is split into a modular architecture: etl_functions.py handles the heavy lifting, while main.py acts as the orchestrator.
+> **Note:** Replace `ANALYTICS_WH` in `snowflake/transform.sql` with your target Snowflake warehouse name before running.
 
-To run the pipeline, execute the orchestrator from your terminal:
+---
 
-```bash
-python amplitude_extract_load.py
-```
+## Architecture Diagram
 
-**Configuration**
-To change the target dates or pipeline behavior (like keeping files zipped or deleting local files post-upload), open amplitude_extract_load.py and modify the arguments passed to the functions in the execution block at the bottom of the script:
-
-## Output Structure
-
-```plaintext
-your_project_folder/
-│
-├── data/
-│   ├── YYYYMMDD/               # Date Partition Folder (e.g., 20260708)
-│   │   ├── ProjectID_2026-07-08_00#1.json.gz   # Hourly compressed block
-│   │   ├── ProjectID_2026-07-08_01#1.json.gz
-│   │   └── ...
-│   └── YYYYMMDD/               # Prior Historical Target Day
-│
-├── logs/
-│   └── amplitude_pipeline_YYYY-MM-DD_HHMMSS.log   # Timestamped run logs
-│
-├── etl_functions.py            # Core extraction and load logic
-├── main.py                     # Orchestrator script to trigger the pipeline
-└── .env                        # Hidden credentials file
-```
-
-## Diagram
-
-
-```
+```text
     [ PHASE 1: SYSTEM INITIATION ]
 +---------------------------------------------------------------+
-|                       EXECUTION TRIGGER                       |
-|  • Starts script run via main.py                              |
+|                 EXECUTION TRIGGER (main.py)                   |
+|  • Loads credentials from .env (or Docker / Kestra secrets)   |
 |  • Loops dynamically through start_date and end_date          |
 +-------------------------------|-------------------------------+
                                 |
                                 v
 [ PHASE 2: INGESTION HANDSHAKE ]
 +---------------------------------------------------------------+
-|                  AMPLITUDE API REQUEST (EU)                   |
-|  • Destination: https://analytics.eu.amplitude.com            |
-|  • Auth: HTTP Basic Auth using .env variables                 |
-|  • Query Windows: Chunked explicitly into day payloads        |
-|    (start_period = YYYYMMDDT00  -->  end_period = YYYYMMDDT23)|
+|               AMPLITUDE API REQUEST (EU)                      |
+|  • Endpoint: https://analytics.eu.amplitude.com/api/2/export  |
+|  • Auth: HTTP Basic Auth via AMP_API_KEY / AMP_SECRET_KEY     |
+|  • Query Windows: 24-hour chunks (YYYYMMDDT00 -> YYYYMMDDT23) |
 +-------------------------------|-------------------------------+
                                 |
                                 v
-[ PHASE 3: VOLATILE STORAGE HANDLING ]
+[ PHASE 3: IN-MEMORY BINARY STREAM ]
 +---------------------------------------------------------------+
-|                   IN-MEMORY BINARY STREAM                     |
-|  • Downloads binary .zip file directly into RAM (stream=True) |
-|  • Wrapped in io.BytesIO() to mimic a disk file in memory     |
-|  • Eliminates slow and cluttered local temporary zip writes   |
+|                   VOLATILE STORAGE HANDLING                   |
+|  • Streams .zip payload directly into RAM via io.BytesIO()    |
+|  • Flattens nested project-ID paths via os.path.basename()    |
+|  • Writes hourly blocks to data/YYYYMMDD/                     |
 +-------------------------------|-------------------------------+
                                 |
                                 v
-[ PHASE 4: PATH EXTRACTION & FLATTENING ]
+[ PHASE 4: IDEMPOTENT AWS S3 LOAD ]
 +---------------------------------------------------------------+
-|                 ZIPFILE MEMBER INTERCEPTION                   |
-|  • Iterates through zip members one-by-one                    |
-|  • Applies os.path.basename() to intercept inner paths        |
-|  • REMOVES the nested random Project ID Folder Step!          |
-|  • Unpacks target hourly files directly into root location:   |
-|    └─ data/YYYYMMDD/[hourly_blocks].json.gz                   |
+|         utils/s3_check.py  ->  utils/load.py                  |
+|  • Checks target S3 bucket for existing files (delta check)   |
+|  • Skips already-uploaded files; uploads missing partitions   |
+|  • Optionally cleans local data directory post-upload         |
 +-------------------------------|-------------------------------+
                                 |
                                 v
-                  [ PROCESSING TOGGLE WINDOW ]
-                                |
-              +-----------------+-----------------+
-              | (unzip = False)                   | (unzip = True)
-              v                                   v
-+-----------------------------+     +-----------------------------+
-|  GOLD STANDARD COMPRESSED   |     |   LOCAL RAW TEXT CONVERSION |
-|  • Keeps files as .json.gz  |     |  • Loops through file list  |
-|  • Low bandwidth overhead   |     |  • Decompresses via gzip    |
-|  • Ready for cloud scale    |     |  • Generates raw text .json |
-|                             |     |  • Purges .json.gz variants |
-+-----------------------------+     +-----------------------------+
-                                |
-                                v
-[ PHASE 5: IDEMPOTENT AWS S3 UPLOAD ]
+[ PHASE 5: SNOWFLAKE MEDALLION MODELING ]
 +---------------------------------------------------------------+
-|                    TARGET-SIDE DELTA CHECK                    |
-|  • Connects to AWS via boto3                                  |
-|  • Checks head_object for existing files (HTTP 404 handler)   |
-|  • SKIPS upload if file is already present in S3 bucket       |
-|  • UPLOADS missing files and optionally cleans local storage  |
+|                  snowflake/transform.sql                      |
+|  • amplitude_bronze -> amplitude_base_dt (MD5 keys & dedupe)  |
+|  • Incremental Dynamic Tables (events + dim tables)           |
+|  • Stored procedures & scheduled refresh task                 |
 +---------------------------------------------------------------+
 ```
