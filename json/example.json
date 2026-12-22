@@ -5,8 +5,8 @@
   "adid": null, ~ advertising id 
   "amplitude_attribution_ids": null, ~ always empty so far
   "amplitude_event_type": null,
-  "amplitude_id": 120148051198, ~ amps user id
-  "app": 100011471,
+  "amplitude_id": 100000000001, ~ amps user id
+  "app": 123456789,
   "city": "London",
   "client_event_time": "2026-07-07 00:59:24.969000",
   "client_upload_time": "2026-07-07 00:59:27.298000",
@@ -28,13 +28,13 @@
   "event_id": 1,
   "event_properties": {
     "[Amplitude] Page Counter": 1,
-    "[Amplitude] Page Domain": "www.theinformationlab.co.uk",
-    "[Amplitude] Page Location": "https://www.theinformationlab.co.uk/community/blog/tableaumapping-bi-the-story-so-far/",
-    "[Amplitude] Page Path": "/community/blog/tableaumapping-bi-the-story-so-far/",
-    "[Amplitude] Page Title": "TableauMapping.bi The Story So Far - The Information Lab",
-    "[Amplitude] Page URL": "https://www.theinformationlab.co.uk/community/blog/tableaumapping-bi-the-story-so-far/",
-    "referrer": "https://www.theinformationlab.co.uk/2013/08/19/tableaumapping-bi-the-story-so-far/",
-    "referring_domain": "www.theinformationlab.co.uk"
+    "[Amplitude] Page Domain": "www.example.com",
+    "[Amplitude] Page Location": "https://www.example.com/blog/sample-article/",
+    "[Amplitude] Page Path": "/blog/sample-article/",
+    "[Amplitude] Page Title": "Sample Article Title",
+    "[Amplitude] Page URL": "https://www.example.com/blog/sample-article/",
+    "referrer": "https://www.example.com/archive/previous-article/",
+    "referring_domain": "www.example.com"
   },
   "event_time": "2026-07-07 00:59:24.969000",
   "event_type": "[Amplitude] Page Viewed",
